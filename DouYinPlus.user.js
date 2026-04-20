@@ -13,6 +13,7 @@
 // @grant        GM_setValue
 // @grant        GM_setClipboard
 // @grant        GM_registerMenuCommand
+// @grant        GM_info
 // @grant        unsafeWindow
 // @require      https://cdn.jsdelivr.net/npm/vue@2.7.16/dist/vue.min.js
 // ==/UserScript==
@@ -26,6 +27,7 @@
 
   const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   const APP_NAME = 'DouYinPlus';
+  const APP_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) ? GM_info.script.version : '1.0.0';
   const APP_ID = 'dyp';
   const BRIDGE_KEY = '__DYP_MAIN_WORLD_BRIDGE__';
   const STORAGE_KEY = 'config';
@@ -3581,7 +3583,7 @@
               <div class="${APP_ID}-about-icon">${SVG_WIDGETS}</div>
               <div class="${APP_ID}-about-meta">
                 <div class="${APP_ID}-about-name">DouYinPlus</div>
-                <div class="${APP_ID}-about-version">v1.0.0</div>
+                <div class="${APP_ID}-about-version">v${APP_VERSION}</div>
               </div>
             </div>
             <div class="${APP_ID}-about-desc">抖音网页增强：视频过滤、倍速、解除未登录时前端某些限制</div>
@@ -5854,6 +5856,7 @@
   const app = new DouYinPlusApp();
   app.init();
 })();
+
 
 
 

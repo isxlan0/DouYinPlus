@@ -4,7 +4,7 @@ import argparse
 import re
 from pathlib import Path
 
-WARNING_TEXT = "⚠ 请勿直接下载下方的压缩包进行安装, 只有首页的安装链接是正确的安装方式."
+WARNING_TEXT = "⚠ 您可以点击下方脚本自行下载后安装,也可以使用主页的安装链接一键安装"
 VERSION_RE = re.compile(r"^//\s*@version\s+(?P<version>\d+\.\d+\.\d+)\s*$", re.M)
 DATE_LINE_RE = r"`\d{4}-\d{2}-\d{2}`"
 
