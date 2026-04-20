@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DouYinPlus
 // @namespace    https://github.com/isxlan0/DouYinPlus
-// @version      1.0.0
+// @version      1.0.1
 // @description  抖音网页增强：视频过滤、倍速、解除未登录时前端某些限制
 // @author       Xiao Lan
 // @match        https://douyin.com/*
@@ -27,7 +27,7 @@
 
   const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   const APP_NAME = 'DouYinPlus';
-  const APP_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) ? GM_info.script.version : '1.0.0';
+  const APP_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) ? GM_info.script.version : '1.0.1';
   const APP_ID = 'dyp';
   const BRIDGE_KEY = '__DYP_MAIN_WORLD_BRIDGE__';
   const STORAGE_KEY = 'config';
@@ -88,7 +88,6 @@
     enableFiltering: '根据时长、关键词、作者黑名单自动跳过不想看的视频。规则在"调节"页配置。',
     autoNext: '当视频播放卡住超过一定时间后，自动跳到下一条。',
     autoSkipLive: '当检测到当前播放的内容是直播时，自动跳到下一条视频。',
-    autoApplySpeed: '每次切换视频时自动应用设定的默认倍速，不需要手动调节。',
     holdToSpeed: '按住键盘左/右方向键时临时切换到加速/减速，松开恢复原速。',
     enableMiniButtons: '在视频播放区域显示快捷操作按钮（复制直链、下一条等）。',
   });
@@ -120,11 +119,7 @@
     autoSkipLive: false,
     enableUnlock: true,
     enableMiniButtons: false,
-    autoApplySpeed: true,
     defaultPlaybackRate: 1,
-    customSpeed: 2,
-    customSpeedStep: 0.1,
-    speedPresets: [1, 1.5, 2, 3, 4, 8],
     holdToSpeed: true,
     holdSpeed: 3,
     holdSlowSpeed: 0.5,
@@ -212,6 +207,17 @@
     },
   };
 
+  const DOM_CACHE_TTL = 120;
+  const META_CACHE_TTL = 300;
+  const domScanCache = {
+    primaryVideo: { at: 0, value: null },
+    runtimePlayer: { at: 0, value: null },
+    cardCandidates: { at: 0, value: [] },
+    feedCard: { at: 0, key: '', value: null },
+  };
+  const reactMetaCache = new WeakMap();
+  const cardMetaCache = new WeakMap();
+
   function ready(callback) {
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', callback, { once: true });
@@ -289,14 +295,8 @@
     config.hiddenSideTabs = normalizeKeyList(config.hiddenSideTabs);
     config.hiddenTopItems = normalizeKeyList(config.hiddenTopItems);
     config.hiddenInteractionItems = normalizeKeyList(config.hiddenInteractionItems);
-    config.speedPresets = uniqueNumbers(config.speedPresets);
-    if (!config.speedPresets.length) {
-      config.speedPresets = [...DEFAULT_CONFIG.speedPresets];
-    }
     config.enableMiniButtons = Boolean(config.enableMiniButtons);
     config.defaultPlaybackRate = clamp(config.defaultPlaybackRate, 0.1, 16, DEFAULT_CONFIG.defaultPlaybackRate);
-    config.customSpeed = clamp(config.customSpeed, 0.1, 16, DEFAULT_CONFIG.customSpeed);
-    config.customSpeedStep = clamp(config.customSpeedStep, 0.1, 2, DEFAULT_CONFIG.customSpeedStep);
     config.holdSpeed = clamp(config.holdSpeed, 0.1, 16, DEFAULT_CONFIG.holdSpeed);
     config.holdSlowSpeed = clamp(config.holdSlowSpeed, 0.1, 16, DEFAULT_CONFIG.holdSlowSpeed);
     config.seekStepSeconds = clamp(config.seekStepSeconds, 1, 30, DEFAULT_CONFIG.seekStepSeconds);
@@ -488,36 +488,38 @@
   }
 
   function findPrimaryVideo() {
+    const now = Date.now();
+    if (now - domScanCache.primaryVideo.at < DOM_CACHE_TTL && domScanCache.primaryVideo.value instanceof HTMLVideoElement) {
+      return domScanCache.primaryVideo.value;
+    }
     const centerX = window.innerWidth / 2;
     const centerY = window.innerHeight / 2;
-    const videos = Array.from(document.querySelectorAll('video')).filter((video) => {
+    const videos = Array.from(document.querySelectorAll('video'));
+    let bestVideo = null;
+    let bestScore = -1;
+    for (const video of videos) {
+      if (!(video instanceof HTMLVideoElement)) {
+        continue;
+      }
       const rect = video.getBoundingClientRect();
-      return rect.width > 80 && rect.height > 80;
-    });
-
-    if (!videos.length) {
-      return null;
+      if (rect.width <= 80 || rect.height <= 80) {
+        continue;
+      }
+      const coversCenter = rect.left <= centerX && rect.right >= centerX
+        && rect.top <= centerY && rect.bottom >= centerY;
+      let score = visibleArea(rect);
+      if (coversCenter) score += 500000;
+      if (!video.paused) score += 100000;
+      if (score > bestScore) {
+        bestScore = score;
+        bestVideo = video;
+      }
     }
 
-    videos.sort((left, right) => {
-      const leftRect = left.getBoundingClientRect();
-      const rightRect = right.getBoundingClientRect();
-      // 屏幕中心区域内的视频优先（覆盖中心点的加大分）
-      const leftCoversCenter = leftRect.left <= centerX && leftRect.right >= centerX
-        && leftRect.top <= centerY && leftRect.bottom >= centerY;
-      const rightCoversCenter = rightRect.left <= centerX && rightRect.right >= centerX
-        && rightRect.top <= centerY && rightRect.bottom >= centerY;
-      let leftScore = visibleArea(leftRect);
-      let rightScore = visibleArea(rightRect);
-      if (leftCoversCenter) leftScore += 500000;
-      if (rightCoversCenter) rightScore += 500000;
-      if (!left.paused) leftScore += 100000;
-      if (!right.paused) rightScore += 100000;
-      return rightScore - leftScore;
-    });
-
-    const primaryVisibleVideo = videos[0] || null;
+    const primaryVisibleVideo = bestVideo || null;
     if (primaryVisibleVideo) {
+      domScanCache.primaryVideo.at = now;
+      domScanCache.primaryVideo.value = primaryVisibleVideo;
       return primaryVisibleVideo;
     }
 
@@ -527,6 +529,8 @@
       return activeVideo;
     }
 
+    domScanCache.primaryVideo.at = now;
+    domScanCache.primaryVideo.value = null;
     return null;
   }
 
@@ -584,6 +588,10 @@
   }
 
   function getCardCandidates() {
+    const now = Date.now();
+    if (now - domScanCache.cardCandidates.at < DOM_CACHE_TTL && Array.isArray(domScanCache.cardCandidates.value)) {
+      return domScanCache.cardCandidates.value;
+    }
     const items = [];
     const seen = new Set();
     CARD_SELECTORS.forEach((selector) => {
@@ -599,7 +607,8 @@
         if (rect.width < 120 || rect.height < 80) {
           return;
         }
-        if (!target.innerText || target.innerText.trim().length < 2) {
+        const quickText = target.textContent || '';
+        if (quickText.trim().length < 2) {
           return;
         }
         if (seen.has(target)) {
@@ -609,6 +618,8 @@
         items.push(target);
       });
     });
+    domScanCache.cardCandidates.at = now;
+    domScanCache.cardCandidates.value = items;
     return items;
   }
 
@@ -689,21 +700,31 @@
   }
 
   function pickCurrentRuntimePlayer() {
+    const now = Date.now();
+    if (now - domScanCache.runtimePlayer.at < DOM_CACHE_TTL) {
+      return domScanCache.runtimePlayer.value || null;
+    }
     const primaryVideo = findPrimaryVideo();
     if (primaryVideo) {
       const playersByVideo = listRuntimePlayers().filter((player) => player?.video === primaryVideo);
       if (playersByVideo.length) {
-        return playersByVideo.find((player) => player?.paused === false)
+        domScanCache.runtimePlayer.at = now;
+        domScanCache.runtimePlayer.value = playersByVideo.find((player) => player?.paused === false)
           || playersByVideo[0];
+        return domScanCache.runtimePlayer.value;
       }
     }
     if (pageWindow?.player && typeof pageWindow.player.getPlugin === 'function') {
+      domScanCache.runtimePlayer.at = now;
+      domScanCache.runtimePlayer.value = pageWindow.player;
       return pageWindow.player;
     }
     const players = listRuntimePlayers();
-    return players.find((player) => player?.video instanceof HTMLVideoElement && !player.video.paused)
+    domScanCache.runtimePlayer.at = now;
+    domScanCache.runtimePlayer.value = players.find((player) => player?.video instanceof HTMLVideoElement && !player.video.paused)
       || players[0]
       || null;
+    return domScanCache.runtimePlayer.value;
   }
 
   function getRuntimeAwemeInfo(player = pickCurrentRuntimePlayer()) {
@@ -798,13 +819,18 @@
   }
 
   function pickCurrentFeedCard(awemeId, fallbackVideo) {
+    const now = Date.now();
+    const cacheKey = `${awemeId || ''}|${fallbackVideo ? '1' : '0'}`;
+    if (now - domScanCache.feedCard.at < DOM_CACHE_TTL && domScanCache.feedCard.key === cacheKey) {
+      return domScanCache.feedCard.value || null;
+    }
     const items = Array.from(
       document.querySelectorAll('#sliderVideo, #slider-card, [data-e2e="feed-active-video"], [data-e2e="feed-video"], [data-e2e="feed-live"]'),
     ).filter((element) => element instanceof HTMLElement);
 
     const unique = Array.from(new Set(items));
     if (unique.length) {
-      return unique
+      const result = unique
         .sort((left, right) => {
           const leftRect = left.getBoundingClientRect();
           const rightRect = right.getBoundingClientRect();
@@ -830,9 +856,17 @@
           }
           return rightScore - leftScore;
         })[0];
+      domScanCache.feedCard.at = now;
+      domScanCache.feedCard.key = cacheKey;
+      domScanCache.feedCard.value = result || null;
+      return result;
     }
 
-    return findClosestCard(fallbackVideo || document.querySelector('#sliderVideo'));
+    const result = findClosestCard(fallbackVideo || document.querySelector('#sliderVideo'));
+    domScanCache.feedCard.at = now;
+    domScanCache.feedCard.key = cacheKey;
+    domScanCache.feedCard.value = result || null;
+    return result;
   }
 
   function getReactFiber(element) {
@@ -878,12 +912,18 @@
     if (!(element instanceof HTMLElement)) {
       return null;
     }
+    const cached = reactMetaCache.get(element);
+    const now = Date.now();
+    if (cached && now - cached.at < META_CACHE_TTL) {
+      return cached.value;
+    }
     const candidate = pickAwemeLikeObject(
       findReactPropValue(element, 'item')
       || findReactPropValue(element, 'awemeInfo')
       || findReactPropValue(element, 'data'),
     );
     if (!candidate) {
+      reactMetaCache.set(element, { at: now, value: null });
       return null;
     }
     const meta = buildMetaFromAwemeInfo(candidate);
@@ -892,6 +932,7 @@
       meta.isLive = true;
       meta.contentType = '直播';
     }
+    reactMetaCache.set(element, { at: now, value: meta });
     return meta;
   }
 
@@ -1327,6 +1368,14 @@
   }
 
   function extractCardMeta(element) {
+    if (!(element instanceof HTMLElement)) {
+      return createEmptyMeta();
+    }
+    const now = Date.now();
+    const cached = cardMetaCache.get(element);
+    if (cached && now - cached.at < META_CACHE_TTL) {
+      return cached.value;
+    }
     const text = String(element?.innerText || '').trim();
     const lines = getTextLines(text);
     const durationMatch = text.match(DURATION_RE);
@@ -1338,7 +1387,7 @@
     const title = infoMeta?.title || cleanTitleText(pickTitleCandidate(lines));
     const isLive = infoMeta?.isLive || isLivePage() || isLiveCard(element) || LIVE_TEXT_RE.test(text);
 
-    return createEmptyMeta({
+    const meta = createEmptyMeta({
       awemeId: infoMeta?.awemeId || awemeId,
       author,
       title,
@@ -1350,6 +1399,8 @@
       fullText: text,
       lines,
     });
+    cardMetaCache.set(element, { at: now, value: meta });
+    return meta;
   }
 
   class Toast {
@@ -1461,27 +1512,40 @@
       this.observer = null;
       this.rateEnforcer = 0;
       this.unlockTimer = 0;
+      this.stallTimer = 0;
+      this._runtimeBootstrapped = false;
+      this._layoutCleanupAt = 0;
+      this._rateSyncLockUntil = 0;
     }
 
     init() {
       this.injectMainWorldBridge();
       this.injectEarlyStyles();
       this.collector.start();
+      this.bootstrapRuntime();
       ready(() => {
         this.injectStyles();
         this.registerBeComponents();
         this.mountUi();
         this.registerMenuCommands();
-        this.installObservers();
-        this.installHistoryHooks();
-        this.installHotkeys();
-        this.installLoginIntentTracker();
         this.refreshAll('init');
-        this.rateEnforcer = window.setInterval(() => this.enforcePlaybackRate(), 1200);
-        window.setInterval(() => this.checkPlaybackStall(), 1200);
-        this.runUnlock();
-        this.unlockTimer = window.setInterval(() => this.runUnlock(), 1000);
+        this.rateEnforcer = window.setInterval(() => this.enforcePlaybackRate(), 900);
+        this.stallTimer = window.setInterval(() => this.checkPlaybackStall(), 900);
       });
+    }
+
+    bootstrapRuntime() {
+      if (this._runtimeBootstrapped) {
+        return;
+      }
+      this._runtimeBootstrapped = true;
+      this.installObservers();
+      this.installHistoryHooks();
+      this.installHotkeys();
+      this.installLoginIntentTracker();
+      this.runUnlock();
+      this.unlockTimer = window.setInterval(() => this.runUnlock(), 250);
+      this.scheduleRefresh('bootstrap', 0);
     }
 
     injectEarlyStyles() {
@@ -3107,62 +3171,6 @@
   background: linear-gradient(135deg, #ff2f67, #ff5e3a);
 }
 
-.${APP_ID}-native-speed-extra {
-  margin-top: 4px;
-  padding-top: 6px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0;
-}
-
-.${APP_ID}-native-speed-extra button {
-  border: 0;
-  border-radius: 4px;
-  padding: 2px 0;
-  width: 16px;
-  min-width: 16px;
-  max-width: 16px;
-  height: 20px;
-  background: rgba(255, 255, 255, 0.1);
-  color: #fff;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1;
-  text-align: center;
-  flex-shrink: 0;
-}
-
-.${APP_ID}-native-speed-extra button:hover {
-  background: rgba(255, 255, 255, 0.2);
-}
-
-.${APP_ID}-native-speed-extra input {
-  flex: 1;
-  min-width: 0;
-  width: 100%;
-  border: 0;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.88);
-  font-size: 11px;
-  font-weight: 700;
-  text-align: center;
-  outline: none;
-  -moz-appearance: textfield;
-}
-
-.${APP_ID}-native-speed-extra input::-webkit-inner-spin-button,
-.${APP_ID}-native-speed-extra input::-webkit-outer-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
-}
-
-.${APP_ID}-native-speed-extra input:focus {
-  color: #fff;
-}
-
 /* ══════════════════════════════════════════════════════════════════
    BE Vue 组件原版 CSS — 直接来自 Bilibili-Evolved (MIT License)
    body.dark 替换为 .dyp-dark（不能给抖音 body 加 class）
@@ -3501,7 +3509,6 @@
             <div class="${APP_ID}-switch-row" :class="{selected: detailKey==='enableFiltering'}" @click="selectDetail('enableFiltering', '视频过滤')"><div class="${APP_ID}-switch-row-inner"><span class="${APP_ID}-display-name">视频过滤</span><be-switch-box :checked="config.enableFiltering" @change="onSwitch('enableFiltering', $event)" @click.native.stop></be-switch-box></div></div>
             <div class="${APP_ID}-switch-row" :class="{selected: detailKey==='autoNext'}" @click="selectDetail('autoNext', '视频卡住时自动跳过')"><div class="${APP_ID}-switch-row-inner"><span class="${APP_ID}-display-name">视频卡住时自动跳过</span><be-switch-box :checked="config.autoNext" @change="onSwitch('autoNext', $event)" @click.native.stop></be-switch-box></div></div>
             <div class="${APP_ID}-switch-row" :class="{selected: detailKey==='autoSkipLive'}" @click="selectDetail('autoSkipLive', '检测到直播自动跳过')"><div class="${APP_ID}-switch-row-inner"><span class="${APP_ID}-display-name">检测到直播自动跳过</span><be-switch-box :checked="config.autoSkipLive" @change="onSwitch('autoSkipLive', $event)" @click.native.stop></be-switch-box></div></div>
-            <div class="${APP_ID}-switch-row" :class="{selected: detailKey==='autoApplySpeed'}" @click="selectDetail('autoApplySpeed', '常驻倍速')"><div class="${APP_ID}-switch-row-inner"><span class="${APP_ID}-display-name">常驻倍速</span><be-switch-box :checked="config.autoApplySpeed" @change="onSwitch('autoApplySpeed', $event)" @click.native.stop></be-switch-box></div></div>
             <div class="${APP_ID}-switch-row" :class="{selected: detailKey==='holdToSpeed'}" @click="selectDetail('holdToSpeed', '按住左右临时加速')"><div class="${APP_ID}-switch-row-inner"><span class="${APP_ID}-display-name">按住左右临时加速</span><be-switch-box :checked="config.holdToSpeed" @change="onSwitch('holdToSpeed', $event)" @click.native.stop></be-switch-box></div></div>
             <div class="${APP_ID}-switch-row" :class="{selected: detailKey==='enableMiniButtons'}" @click="selectDetail('enableMiniButtons', '播放区快捷按钮')"><div class="${APP_ID}-switch-row-inner"><span class="${APP_ID}-display-name">播放区快捷按钮</span><be-switch-box :checked="config.enableMiniButtons" @change="onSwitch('enableMiniButtons', $event)" @click.native.stop></be-switch-box></div></div>
             <div class="${APP_ID}-switch-row" :class="{selected: detailKey==='hiddenSideTabs'}" @click="selectDetail('hiddenSideTabs', '隐藏TAB')"><div class="${APP_ID}-switch-row-inner"><span class="${APP_ID}-display-name">隐藏TAB</span><span class="${APP_ID}-detail-count">{{ config.hiddenSideTabs.length }}</span></div></div>
@@ -3536,13 +3543,10 @@
               <h4>倍速设置</h4>
               <div class="${APP_ID}-grid">
                 <div><div class="${APP_ID}-muted">默认倍速</div><input type="number" min="0.1" max="16" step="0.1" :value="config.defaultPlaybackRate" @change="onInput('defaultPlaybackRate', $event)" /></div>
-                <div><div class="${APP_ID}-muted">自定义倍速</div><input type="number" min="0.1" max="16" step="0.1" :value="config.customSpeed" @change="onInput('customSpeed', $event)" /></div>
                 <div><div class="${APP_ID}-muted">按住 D 加速</div><input type="number" min="0.1" max="16" step="0.1" :value="config.holdSpeed" @change="onInput('holdSpeed', $event)" /></div>
                 <div><div class="${APP_ID}-muted">按住 A 减速</div><input type="number" min="0.1" max="16" step="0.1" :value="config.holdSlowSpeed" @change="onInput('holdSlowSpeed', $event)" /></div>
                 <div><div class="${APP_ID}-muted">左右键跳转秒数</div><input type="number" min="1" max="30" step="1" :value="config.seekStepSeconds" @change="onInput('seekStepSeconds', $event)" /></div>
-                <div><div class="${APP_ID}-muted">自定义步进</div><input type="number" min="0.1" max="2" step="0.1" :value="config.customSpeedStep" @change="onInput('customSpeedStep', $event)" /></div>
               </div>
-              <div style="margin-top:8px;"><div class="${APP_ID}-muted">倍速列表</div><input type="text" :value="config.speedPresets.join(', ')" @change="onSpeedPresets($event)" placeholder="例如 1,1.5,2,3,4,8" /></div>
             </div>
           </div>
 
@@ -3671,6 +3675,9 @@
             if (!isNaN(val)) {
               this.$set(this.config, key, val);
               app.persistConfig();
+              if (key === 'defaultPlaybackRate') {
+                app.applyDefaultPlaybackRate(val);
+              }
               app.refreshAll('input:' + key);
             }
           },
@@ -3685,12 +3692,6 @@
             this.$set(this.config, key, raw.split(/[\n,]+/).map(s => s.trim()).filter(Boolean));
             app.persistConfig();
             app.refreshAll('textarea:' + key);
-          },
-          onSpeedPresets(event) {
-            const raw = event.target.value;
-            const presets = raw.split(/[\s,]+/).map(Number).filter(n => n > 0);
-            this.$set(this.config, 'speedPresets', presets.length ? presets : [1, 1.5, 2, 3]);
-            app.persistConfig();
           },
           setThemeColor(color) {
             if (!color || !color.startsWith('#')) return;
@@ -4057,16 +4058,37 @@
       }
     }
 
-    applyCustomSpeed(rate = this.config.customSpeed, syncDefault = true) {
-      const nextRate = clamp(rate, 0.1, 16, this.config.customSpeed || DEFAULT_CONFIG.customSpeed);
-      this.config.customSpeed = nextRate;
-      if (syncDefault) {
-        this.config.defaultPlaybackRate = nextRate;
+    adjustCustomSpeed(delta) {
+      const rates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+      const current = Number(this.state.currentVideo?.playbackRate || this.config.defaultPlaybackRate || 1);
+      const ordered = delta >= 0 ? rates : [...rates].reverse();
+      let nextRate = current;
+      for (const rate of ordered) {
+        if (delta >= 0 && rate > current + 0.01) {
+          nextRate = rate;
+          break;
+        }
+        if (delta < 0 && rate < current - 0.01) {
+          nextRate = rate;
+          break;
+        }
       }
+      if (Math.abs(nextRate - current) < 0.01) {
+        nextRate = delta >= 0 ? rates[rates.length - 1] : rates[0];
+      }
+      const finalRate = clamp(nextRate, 0.1, 16, 1);
+      this.syncManualSelectedRate(finalRate);
       const video = this.getPlayableVideo();
       if (video) {
-        this.setVideoRate(video, nextRate);
+        this.setVideoRate(video, finalRate);
       }
+      this.toast.show(`默认倍速改成 ${formatPlaybackRateLabel(finalRate)}`);
+      return finalRate;
+    }
+
+    syncManualSelectedRate(rate) {
+      const nextRate = clamp(rate, 0.1, 16, 1);
+      this.config.defaultPlaybackRate = nextRate;
       this.persistConfig();
       this.renderConfigToPanel();
       this.updateQuickButtons();
@@ -4074,12 +4096,22 @@
       return nextRate;
     }
 
-    adjustCustomSpeed(delta) {
-      const step = clamp(this.config.customSpeedStep, 0.1, 2, DEFAULT_CONFIG.customSpeedStep);
-      const nextRate = clamp(Number(this.config.customSpeed || DEFAULT_CONFIG.customSpeed) + delta * step, 0.1, 16, DEFAULT_CONFIG.customSpeed);
-      const finalRate = this.applyCustomSpeed(nextRate, true);
-      this.toast.show(`自定义倍速改成 ${formatPlaybackRateLabel(finalRate)}`);
-      return finalRate;
+    applyDefaultPlaybackRate(rate = this.config.defaultPlaybackRate) {
+      const nextRate = this.syncManualSelectedRate(rate);
+      const video = this.getPlayableVideo() || this.state.currentVideo || getRuntimeVideo(this.getCurrentRuntimePlayer());
+      this._rateSyncLockUntil = Date.now() + 1500;
+      if (video) {
+        this.setVideoRate(video, nextRate);
+      } else {
+        this.syncNativeSpeedBtnText(nextRate);
+      }
+      if (this.ui.nativeSpeedMenu && !this.ui.nativeSpeedMenu.hidden) {
+        const trigger = document.querySelector('.xgplayer-setting-playbackRatio, .xgplayer-playback-setting');
+        if (trigger instanceof HTMLElement) {
+          this.showNativeSpeedMenu(trigger);
+        }
+      }
+      return nextRate;
     }
 
     patchNativePlaybackPlugin(player) {
@@ -4162,8 +4194,6 @@
         if (slider instanceof HTMLElement) { slider.removeAttribute('style'); }
         if (content instanceof HTMLElement) { content.removeAttribute('style'); }
       }
-
-      this.ensureNativeSpeedRuntimeControls(root || plugin.root);
 
       return shouldRender;
     }
@@ -4337,108 +4367,10 @@
       if (!(host instanceof HTMLElement)) {
         return;
       }
-      const slider = host.querySelector('.xgplayer-slider');
-      if (!(slider instanceof HTMLElement)) {
-        return;
-      }
-
-      // 1) 在原生速度列表末尾插入自定义速度选项
-      const wrap = slider.querySelector('.xgplayer-playratio-wrap');
+      const wrap = host.querySelector('.xgplayer-playratio-wrap');
       if (wrap instanceof HTMLElement) {
-        let customItem = wrap.querySelector('[data-dyp-custom]');
-        if (!customItem) {
-          customItem = document.createElement('div');
-          customItem.className = 'xgplayer-playratio-item';
-          customItem.setAttribute('data-dyp-custom', '1');
-          customItem.style.pointerEvents = 'auto';
-          customItem.style.cursor = 'pointer';
-          customItem.addEventListener('click', (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            const rate = this.applyCustomSpeed(this.config.customSpeed, true);
-            this.toast.show(`倍速切到 ${formatPlaybackRateLabel(rate)}`);
-            this.syncNativeSpeedRuntimeControls(host);
-          });
-          wrap.appendChild(customItem);
-        }
-      }
-
-      // 2) 底部输入框控件
-      let controls = host.querySelector(`.${APP_ID}-native-speed-extra`);
-      if (!(controls instanceof HTMLElement)) {
-        controls = document.createElement('div');
-        controls.className = `${APP_ID}-native-speed-extra`;
-        controls.innerHTML = `
-          <button type="button" data-action="custom-speed-minus">-</button>
-          <input type="number" min="0.1" max="16" step="0.1" data-role="custom-speed-input" />
-          <button type="button" data-action="custom-speed-plus">+</button>
-        `;
-        controls.addEventListener('click', (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          const button = event.target.closest('button[data-action]');
-          if (!(button instanceof HTMLButtonElement)) {
-            return;
-          }
-          const action = button.dataset.action;
-          if (action === 'custom-speed-minus') {
-            this.adjustCustomSpeed(-1);
-          } else if (action === 'custom-speed-plus') {
-            this.adjustCustomSpeed(1);
-          }
-          this.syncNativeSpeedRuntimeControls(host);
-        });
-        const input = controls.querySelector('input');
-        if (input) {
-          input.addEventListener('click', (e) => { e.stopPropagation(); });
-          input.addEventListener('change', (e) => {
-            e.stopPropagation();
-            const value = parseFloat(input.value);
-            if (Number.isFinite(value) && value >= 0.1 && value <= 16) {
-              const rate = this.applyCustomSpeed(value, true);
-              this.toast.show(`倍速切到 ${formatPlaybackRateLabel(rate)}`);
-            }
-            this.syncNativeSpeedRuntimeControls(host);
-          });
-          input.addEventListener('keydown', (e) => {
-            e.stopPropagation();
-            if (e.key === 'Enter') {
-              input.blur();
-            }
-          });
-        }
-        slider.appendChild(controls);
-      }
-      this.syncNativeSpeedRuntimeControls(host);
-    }
-
-    syncNativeSpeedRuntimeControls(host) {
-      if (!(host instanceof HTMLElement)) {
-        return;
-      }
-      const customSpeed = this.config.customSpeed;
-      const video = this.state.currentVideo;
-      const actualRate = video ? video.playbackRate : this.config.defaultPlaybackRate;
-      const label = formatPlaybackRateLabel(customSpeed);
-
-      // 同步列表中的自定义速度项
-      const customItem = host.querySelector('[data-dyp-custom]');
-      if (customItem instanceof HTMLElement) {
-        customItem.textContent = label;
-        customItem.setAttribute('data-id', String(customSpeed));
-        const isActive = Math.abs(actualRate - customSpeed) < 0.01;
-        // 同步所有选项的选中状态
-        host.querySelectorAll('.xgplayer-playratio-item').forEach((el) => {
-          const id = Number(el.getAttribute('data-id') || 0);
-          const shouldSelect = el === customItem ? isActive : Math.abs(actualRate - id) < 0.01;
-          el.classList.toggle('select', shouldSelect);
-        });
-      }
-
-      // 同步底部输入框
-      const input = host.querySelector('[data-role="custom-speed-input"]');
-      if (input instanceof HTMLInputElement && document.activeElement !== input) {
-        input.value = String(customSpeed);
+        wrap.querySelectorAll('[data-dyp-add-preset]').forEach((node) => node.remove());
+        wrap.querySelectorAll('[data-dyp-preset]').forEach((node) => node.remove());
       }
     }
 
@@ -4459,12 +4391,9 @@
           return;
         }
         const video = this.state.currentVideo;
+        this.syncManualSelectedRate(rate);
         if (video) {
           this.setVideoRate(video, rate);
-          this.config.defaultPlaybackRate = rate;
-          this.persistConfig();
-          this.renderConfigToPanel();
-          this.updateQuickButtons();
         }
         this.hideNativeSpeedMenu();
         this.toast.show(`原生倍速已切到 ${rate}x`);
@@ -4478,7 +4407,7 @@
         return;
       }
       const current = Number(this.state.currentVideo?.playbackRate || this.config.defaultPlaybackRate || 1);
-      const presets = uniqueNumbers([0.75, 1, 1.25, 1.5, 1.75, 2, 3, 4, ...this.config.speedPresets]);
+      const presets = [0.75, 1, 1.25, 1.5, 1.75, 2, 3, 4];
       this.ui.nativeSpeedMenu.innerHTML = presets
         .map((rate) => `
           <button type="button" data-rate="${rate}" class="${Math.abs(current - rate) < 0.02 ? 'active' : ''}">
@@ -4511,9 +4440,17 @@
       }
       const nativeSpeedItem = target.closest('.xgplayer-playratio-item');
       if (nativeSpeedItem instanceof HTMLElement && this.config.enableUnlock) {
-        // 跳过自定义速度项（它有自己的 click handler）
-        if (nativeSpeedItem.hasAttribute('data-dyp-custom')) {
-          return;
+        const selectedRate = (() => {
+          const dataId = Number(nativeSpeedItem.getAttribute('data-id') || 0);
+          if (Number.isFinite(dataId) && dataId > 0) {
+            return clamp(dataId, 0.1, 16, 1);
+          }
+          const text = nativeSpeedItem.textContent || '';
+          const match = text.match(/(\d+(?:\.\d+)?)x/i);
+          return match ? clamp(Number(match[1]), 0.1, 16, 1) : 0;
+        })();
+        if (selectedRate > 0) {
+          this.syncManualSelectedRate(selectedRate);
         }
         window.setTimeout(() => {
           const video = this.state.currentVideo || getRuntimeVideo(this.getCurrentRuntimePlayer());
@@ -4522,17 +4459,11 @@
           }
           const rate = clamp(video.playbackRate, 0.1, 16, 1);
           if (Math.abs(Number(this.config.defaultPlaybackRate || 1) - rate) > 0.01) {
-            this.config.defaultPlaybackRate = rate;
-            this.persistConfig();
-            this.renderConfigToPanel();
+            this.syncManualSelectedRate(rate);
           }
           this.updateQuickButtons();
           this.renderWidgetsInfo();
         }, 60);
-        const host = nativeSpeedItem.closest('.xgplayer-playback-setting');
-        if (host instanceof HTMLElement) {
-          window.setTimeout(() => this.syncNativeSpeedRuntimeControls(host), 30);
-        }
       }
     }
 
@@ -4600,12 +4531,58 @@
     }
 
     installObservers() {
-      this.observer = new MutationObserver(() => this.scheduleRefresh('mutation'));
+      if (this.observer || !document.documentElement) {
+        return;
+      }
+      this.observer = new MutationObserver((mutations) => {
+        let shouldRefresh = false;
+        let shouldUnlockNow = false;
+        for (const mutation of mutations) {
+          const target = mutation.target;
+          if (target instanceof Element && target.closest && target.closest(`#${APP_ID}-root, #${APP_ID}-toast`)) {
+            continue;
+          }
+          const nodes = [...(mutation.addedNodes || []), ...(mutation.removedNodes || [])];
+          if (!nodes.length) {
+            shouldRefresh = true;
+            continue;
+          }
+          for (const node of nodes) {
+            if (!(node instanceof Element)) {
+              shouldRefresh = true;
+              continue;
+            }
+            if (node.closest && node.closest(`#${APP_ID}-root, #${APP_ID}-toast`)) {
+              continue;
+            }
+            const text = node.textContent || '';
+            if (
+              node.matches?.('video, #video-info-wrap, #sliderVideo, .xgplayer, .loginV2, .blockLoginText, .blockLoginBtn, #login-panel-new, #douyin-login-new-id, .douyin_login_new_class')
+              || node.querySelector?.('video, #video-info-wrap, #sliderVideo, .xgplayer, .loginV2, .blockLoginText, .blockLoginBtn, #login-panel-new, #douyin-login-new-id, .douyin_login_new_class')
+              || /登录|倍速|画质|清晰度/.test(text)
+            ) {
+              shouldRefresh = true;
+              shouldUnlockNow = true;
+              break;
+            }
+            shouldRefresh = true;
+          }
+          if (shouldUnlockNow) {
+            break;
+          }
+        }
+        if (shouldUnlockNow) {
+          this.runUnlock();
+        }
+        if (shouldRefresh) {
+          this.scheduleRefresh('mutation', shouldUnlockNow ? 32 : 80);
+        }
+      });
       this.observer.observe(document.documentElement, {
         childList: true,
         subtree: true,
       });
-      window.addEventListener('resize', () => this.scheduleRefresh('resize'));
+      window.addEventListener('resize', () => this.scheduleRefresh('resize', 80));
     }
 
     installHistoryHooks() {
@@ -4632,28 +4609,47 @@
         element.classList.remove(`${APP_ID}-hidden-ui`);
       });
 
-      SIDE_TAB_OPTIONS.forEach((option) => {
-        findSideTabTargets(option).forEach((element) => {
-          element.classList.toggle(`${APP_ID}-hidden-ui`, this.config.hiddenSideTabs.includes(option.key));
+      if (this.config.hiddenSideTabs.length) {
+        SIDE_TAB_OPTIONS.forEach((option) => {
+          findSideTabTargets(option).forEach((element) => {
+            element.classList.toggle(`${APP_ID}-hidden-ui`, this.config.hiddenSideTabs.includes(option.key));
+          });
         });
-      });
+      }
 
-      TOP_BAR_OPTIONS.forEach((option) => {
-        findTopBarTargets(option).forEach((element) => {
-          element.classList.toggle(`${APP_ID}-hidden-ui`, this.config.hiddenTopItems.includes(option.key));
+      if (this.config.hiddenTopItems.length) {
+        TOP_BAR_OPTIONS.forEach((option) => {
+          findTopBarTargets(option).forEach((element) => {
+            element.classList.toggle(`${APP_ID}-hidden-ui`, this.config.hiddenTopItems.includes(option.key));
+          });
         });
-      });
+      }
 
-      INTERACTION_BAR_OPTIONS.forEach((option) => {
-        findInteractionBarTargets(option).forEach((element) => {
-          element.classList.toggle(`${APP_ID}-hidden-ui`, this.config.hiddenInteractionItems.includes(option.key));
+      if (this.config.hiddenInteractionItems.length) {
+        INTERACTION_BAR_OPTIONS.forEach((option) => {
+          findInteractionBarTargets(option).forEach((element) => {
+            element.classList.toggle(`${APP_ID}-hidden-ui`, this.config.hiddenInteractionItems.includes(option.key));
+          });
         });
-      });
+      }
 
       this.cleanupSideTabDividers();
     }
 
     cleanupSideTabDividers() {
+      if (!this.config.hiddenSideTabs.length) {
+        document.querySelectorAll(`.${APP_ID}-hidden-ui`).forEach((element) => {
+          if (element instanceof HTMLElement && !element.closest(`#${APP_ID}-root`)) {
+            element.classList.remove(`${APP_ID}-hidden-ui`);
+          }
+        });
+        return;
+      }
+      const now = Date.now();
+      if (now - this._layoutCleanupAt < 1200) {
+        return;
+      }
+      this._layoutCleanupAt = now;
       const dividerCandidates = new Set();
       document.querySelectorAll('.qac7ke9k, .qac7ke9k.csHbiHH_').forEach((element) => {
         if (element instanceof HTMLElement && !element.closest(`#${APP_ID}-root`)) {
@@ -4906,10 +4902,10 @@
       this.updateQuickButtons();
     }
 
-    scheduleRefresh(reason) {
+    scheduleRefresh(reason, delay = 80) {
       if (this.state._isRefreshing) return;
       window.clearTimeout(this.state.refreshTimer);
-      this.state.refreshTimer = window.setTimeout(() => this.refreshAll(reason), 200);
+      this.state.refreshTimer = window.setTimeout(() => this.refreshAll(reason), Math.max(0, Number(delay) || 0));
     }
 
     refreshAll(reason) {
@@ -5041,8 +5037,13 @@
         this.touchStallProgress(video);
       };
       const onRateChange = () => {
-        // 只更新 UI，不同步配置
-        // 用户通过原生面板改倍速的同步由 handleNativePlayerClick 负责
+        if (!this.state.speedBoost.active && Date.now() >= (this._rateSyncLockUntil || 0)) {
+          const currentRate = clamp(Number(video.playbackRate || this.config.defaultPlaybackRate || 1), 0.1, 16, 1);
+          if (Math.abs(Number(this.config.defaultPlaybackRate || 1) - currentRate) > 0.01) {
+            this.syncManualSelectedRate(currentRate);
+          }
+        }
+        this.syncNativeSpeedBtnText(video.playbackRate || this.config.defaultPlaybackRate || 1);
         this.updateQuickButtons();
         this.renderWidgetsInfo();
       };
@@ -5052,6 +5053,11 @@
       const onPlay = () => {
         if (this.config.enableUnlock) {
           this.runUnlock();
+        }
+        const expectedRate = clamp(Number(this.config.defaultPlaybackRate || 1), 0.1, 16, 1);
+        if (!this.state.speedBoost.active && Math.abs(Number(video.playbackRate || 1) - expectedRate) > 0.01) {
+          this._rateSyncLockUntil = Date.now() + 1500;
+          this.setVideoRate(video, expectedRate);
         }
         this.touchStallProgress(video);
       };
@@ -5125,8 +5131,12 @@
         this.setVideoRate(video, this.state.speedBoost.targetRate);
         return;
       }
-      if (this.config.autoApplySpeed) {
-        this.setVideoRate(video, this.config.defaultPlaybackRate);
+      const nextRate = clamp(Number(this.config.defaultPlaybackRate || 1), 0.1, 16, 1);
+      if (Math.abs(Number(video.playbackRate || 1) - nextRate) > 0.01) {
+        this._rateSyncLockUntil = Date.now() + 1500;
+        this.setVideoRate(video, nextRate);
+      } else {
+        this.syncNativeSpeedBtnText(nextRate);
       }
     }
 
@@ -5195,9 +5205,7 @@
       }
       const expectedRate = this.state.speedBoost.active
         ? this.state.speedBoost.targetRate
-        : this.config.autoApplySpeed
-          ? this.config.defaultPlaybackRate
-          : video.playbackRate;
+        : video.playbackRate;
       if (Math.abs(video.playbackRate - expectedRate) > 0.02) {
         this.setVideoRate(video, expectedRate);
       }
@@ -5399,6 +5407,26 @@
     }
 
     applyFilters() {
+      if (!this.config.enableFiltering) {
+        document.querySelectorAll(`.${APP_ID}-hidden-card`).forEach((target) => {
+          if (target instanceof HTMLElement) {
+            target.classList.remove(`${APP_ID}-hidden-card`);
+          }
+        });
+        return;
+      }
+      const hasRules = this.config.keywordBlacklist.some(Boolean)
+        || this.config.authorBlacklist.some(Boolean)
+        || Number(this.config.minDuration) > 0
+        || Number(this.config.maxDuration) > 0;
+      if (!hasRules) {
+        document.querySelectorAll(`.${APP_ID}-hidden-card`).forEach((target) => {
+          if (target instanceof HTMLElement) {
+            target.classList.remove(`${APP_ID}-hidden-card`);
+          }
+        });
+        return;
+      }
       const cards = getCardCandidates();
       const currentAwemeId = this.state.currentMeta?.awemeId || this.getCurrentRuntimeMeta().awemeId || '';
       const currentVideo = this.state.currentVideo;
@@ -5567,7 +5595,7 @@
     }
 
     cycleSpeedPreset() {
-      const presets = uniqueNumbers(this.config.speedPresets.length ? this.config.speedPresets : DEFAULT_CONFIG.speedPresets);
+      const presets = [0.75, 1, 1.25, 1.5, 1.75, 2, 3, 4];
       const video = this.state.currentVideo;
       const current = Number(video?.playbackRate || this.config.defaultPlaybackRate || 1);
       let next = presets[0];
