@@ -82,6 +82,7 @@
     { key: 'share', label: '分享', dataE2e: 'video-player-share' },
     { key: 'listen', label: '听抖音', dataE2e: null, containerClass: 'fR9ZbClg', text: /听抖音/ },
     { key: 'more', label: '更多', dataE2e: 'video-play-more' },
+    { key: 'livePreview', label: '直播弹窗', selector: '.LivePlayer_Preview, .LiveLinkA' },
   ]);
   const SETTINGS_DESCRIPTIONS = Object.freeze({
     enableUnlock: '解除未登录状态下的前端限制，如自动暂停、登录弹窗拦截等。不涉及后端接口，仅绕过前端检查。',
@@ -403,7 +404,7 @@
     };
     try {
       element.focus?.({ preventScroll: true });
-    } catch (error) {}
+    } catch (error) { }
     try {
       if (typeof PointerEvent === 'function') {
         element.dispatchEvent(new PointerEvent('pointerdown', {
@@ -1241,6 +1242,23 @@
   }
 
   function findInteractionBarTargets(option) {
+    if (option?.selector) {
+      const popupTargets = [];
+      document.querySelectorAll(option.selector).forEach((el) => {
+        if (!(el instanceof HTMLElement) || el.closest(`#${APP_ID}-root`)) {
+          return;
+        }
+        const target = el.closest('.nLp9LocF')
+          || el.closest('[data-e2e="feed-live"]')
+          || el.closest('[data-e2e="live-slider"]')
+          || el.parentElement
+          || el;
+        if (target instanceof HTMLElement) {
+          popupTargets.push(target);
+        }
+      });
+      return uniqueElements(popupTargets);
+    }
     const targets = [];
     // 优先用 data-e2e 属性定位
     if (option.dataE2e) {
@@ -1516,18 +1534,22 @@
       this._runtimeBootstrapped = false;
       this._layoutCleanupAt = 0;
       this._rateSyncLockUntil = 0;
+      this._initLookupLogged = new Set();
     }
 
     init() {
       this.injectMainWorldBridge();
       this.injectEarlyStyles();
       this.collector.start();
+      this.inspectInitTargets('init');
       this.bootstrapRuntime();
       ready(() => {
         this.injectStyles();
         this.registerBeComponents();
         this.mountUi();
         this.registerMenuCommands();
+        this.inspectInitTargets('ready');
+        window.setTimeout(() => this.inspectInitTargets('ready+1500ms'), 1500);
         this.refreshAll('init');
         this.rateEnforcer = window.setInterval(() => this.enforcePlaybackRate(), 900);
         this.stallTimer = window.setInterval(() => this.checkPlaybackStall(), 900);
@@ -1544,8 +1566,50 @@
       this.installHotkeys();
       this.installLoginIntentTracker();
       this.runUnlock();
+      this.inspectInitTargets('bootstrap');
       this.unlockTimer = window.setInterval(() => this.runUnlock(), 250);
       this.scheduleRefresh('bootstrap', 0);
+    }
+
+    logInitLookup(name, found, reason, extra = '') {
+      const key = `${reason}:${name}:${found ? '1' : '0'}`;
+      if (this._initLookupLogged.has(key)) {
+        return;
+      }
+      this._initLookupLogged.add(key);
+      const text = `[${APP_NAME}] 初始化寻找对象 ${name} ${found ? '找到了' : '没找到'}${extra ? ` ${extra}` : ''}`;
+      if (found) {
+        console.info(text);
+      } else {
+        console.warn(text);
+      }
+    }
+
+    inspectInitTargets(reason = 'init') {
+      try {
+        const bridge = getMainWorldBridge();
+        this.logInitLookup('主世界桥', Boolean(bridge), reason, bridge ? `(version=${bridge.version || 'unknown'})` : '');
+
+        const player = this.getCurrentRuntimePlayer();
+        this.logInitLookup('当前播放器', Boolean(player), reason, player ? `(plugins=${typeof player.getPlugin === 'function' ? 'yes' : 'no'})` : '');
+
+        const video = getRuntimeVideo(player) || this.state.currentVideo || findPrimaryVideo();
+        this.logInitLookup('当前视频元素', video instanceof HTMLVideoElement, reason, video instanceof HTMLVideoElement ? `(rate=${video.playbackRate || 1})` : '');
+
+        const speedTrigger = document.querySelector('.xgplayer-setting-playbackRatio, .xgplayer-playback-setting');
+        this.logInitLookup('倍速按钮', speedTrigger instanceof HTMLElement, reason);
+
+        const playbackPlugin = player?.getPlugin?.('PlayBackSettingPlugin');
+        this.logInitLookup('倍速插件 PlayBackSettingPlugin', Boolean(playbackPlugin), reason);
+
+        const clarityPlugin = player?.getPlugin?.('playclaritysettingplugin') || player?.getPlugin?.('PlayClaritySettingPlugin');
+        this.logInitLookup('画质插件 PlayClaritySettingPlugin', Boolean(clarityPlugin), reason);
+
+        const infoWrap = document.querySelector('#video-info-wrap');
+        this.logInitLookup('视频信息容器 #video-info-wrap', infoWrap instanceof HTMLElement, reason);
+      } catch (error) {
+        console.warn(`[${APP_NAME}] 初始化寻找对象日志异常`, error);
+      }
     }
 
     injectEarlyStyles() {
@@ -2447,6 +2511,25 @@
   margin-bottom: 12px;
   padding-bottom: 12px;
   border-bottom: 1px solid #8882;
+}
+.${APP_ID}-debug-output {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(127, 127, 127, 0.1);
+  color: var(--dyp-text-content);
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 320px;
+  overflow: auto;
+}
+.${APP_ID}-debug-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+  flex-wrap: wrap;
 }
 .${APP_ID}-link-btn {
   display: inline-flex;
@@ -3378,6 +3461,7 @@
       const SVG_CLOSE = '<svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" fill="currentColor"/></svg>';
       const SVG_APPEARANCE = '<svg viewBox="0 0 24 24"><path d="M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c2.76 0 5-2.24 5-5 0-4.42-4.03-8-9-8zm-5.5 9c-.83 0-1.5-.67-1.5-1.5S5.67 9 6.5 9 8 9.67 8 10.5 7.33 12 6.5 12zm3-4C8.67 8 8 7.33 8 6.5S8.67 5 9.5 5s1.5.67 1.5 1.5S10.33 8 9.5 8zm5 0c-.83 0-1.5-.67-1.5-1.5S13.67 5 14.5 5s1.5.67 1.5 1.5S15.33 8 14.5 8zm3 4c-.83 0-1.5-.67-1.5-1.5S16.67 9 17.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z" fill="currentColor"/></svg>';
       const SVG_TUNE = '<svg viewBox="0 0 24 24"><path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z" fill="currentColor"/></svg>';
+      const SVG_DEBUG = '<svg viewBox="0 0 24 24"><path d="M9 3V1h6v2h2a2 2 0 012 2v2h2v2h-2v2a7 7 0 11-14 0V9H3V7h2V5a2 2 0 012-2h2zm8 6H7v4a5 5 0 0010 0V9zm-7 2h2v2h-2v-2zm4 0h2v2h-2v-2z" fill="currentColor"/></svg>';
       const SVG_INFO = '<svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z" fill="currentColor"/></svg>';
       const SVG_GITHUB = '<svg viewBox="0 0 24 24"><path d="M12 2A10 10 0 002 12c0 4.42 2.87 8.17 6.84 9.5.5.08.66-.23.66-.5v-1.69c-2.77.6-3.36-1.34-3.36-1.34-.46-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.87 1.52 2.34 1.07 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.92 0-1.11.38-2 1.03-2.71-.1-.25-.45-1.29.1-2.64 0 0 .84-.27 2.75 1.02.79-.22 1.65-.33 2.5-.33.85 0 1.71.11 2.5.33 1.91-1.29 2.75-1.02 2.75-1.02.55 1.35.2 2.39.1 2.64.65.71 1.03 1.6 1.03 2.71 0 3.82-2.34 4.66-4.57 4.91.36.31.69.92.69 1.85V21c0 .27.16.59.67.5C19.14 20.16 22 16.42 22 12A10 10 0 0012 2z" fill="currentColor"/></svg>';
 
@@ -3393,6 +3477,7 @@
             config: app.config,
             palette: BE_PALETTE,
             widgetsInfoHtml: '',
+            debugInfoHtml: '',
             sideTabOptions: SIDE_TAB_OPTIONS,
             topBarOptions: TOP_BAR_OPTIONS,
             interactionBarOptions: INTERACTION_BAR_OPTIONS,
@@ -3404,7 +3489,7 @@
         },
         computed: {
           settingsTitle() {
-            const map = { settings: '设置', tune: '调节', appearance: '外观', about: '关于' };
+            const map = { settings: '设置', tune: '调节', appearance: '外观', debug: '调试', about: '关于' };
             return map[this.activeTab] || '设置';
           },
           dockPosition() {
@@ -3432,7 +3517,13 @@
               this.closeDetail();
             }
           },
-          activeTab(val) { app.state.activeTab = val; this.closeDetail(); },
+          activeTab(val) {
+            app.state.activeTab = val;
+            this.closeDetail();
+            if (val === 'debug') {
+              app.renderDebugInfo();
+            }
+          },
         },
         template: `
 <div :id="'${APP_ID}-root'" :data-dock="dockPosition" :class="{'${APP_ID}-dark': isDark}">
@@ -3486,6 +3577,8 @@
             <div class="${APP_ID}-tag-icon grow"></div>
             <div class="${APP_ID}-tag-icon" :class="{selected: activeTab==='appearance'}"
               title="外观" @click="activeTab='appearance'">${SVG_APPEARANCE}</div>
+            <div class="${APP_ID}-tag-icon" :class="{selected: activeTab==='debug'}"
+              title="调试" @click="activeTab='debug'">${SVG_DEBUG}</div>
             <div class="${APP_ID}-tag-icon" :class="{selected: activeTab==='about'}"
               title="关于" @click="activeTab='about'">${SVG_INFO}</div>
           </div>
@@ -3497,6 +3590,8 @@
             <div class="${APP_ID}-tag-item grow"></div>
             <div class="${APP_ID}-tag-item" :class="{selected: activeTab==='appearance'}"
               @click="activeTab='appearance'">${SVG_APPEARANCE}<span>外观</span></div>
+            <div class="${APP_ID}-tag-item" :class="{selected: activeTab==='debug'}"
+              @click="activeTab='debug'">${SVG_DEBUG}<span>调试</span></div>
             <div class="${APP_ID}-tag-item" :class="{selected: activeTab==='about'}"
               @click="activeTab='about'">${SVG_INFO}<span>关于</span></div>
           </div>
@@ -3578,6 +3673,19 @@
                 <option value="left">左侧</option>
                 <option value="right">右侧</option>
               </select>
+            </div>
+          </div>
+
+          <div v-show="activeTab==='debug'" class="${APP_ID}-content-page">
+            <div class="${APP_ID}-section">
+              <h4>最终结果</h4>
+              <div class="${APP_ID}-muted">这里会显示当前拿到的关键状态，方便看最后到底是什么结果喵。</div>
+              <div class="${APP_ID}-debug-actions">
+                <button class="${APP_ID}-btn-secondary" type="button" @click="doAction('debug-refresh')">刷新结果</button>
+                <button class="${APP_ID}-btn-secondary" type="button" @click="doAction('debug-log')">输出到控制台</button>
+                <button class="${APP_ID}-btn-secondary" type="button" @click="doAction('debug-inspect-init')">检查初始化对象</button>
+              </div>
+              <div class="${APP_ID}-debug-output">{{ debugInfoHtml }}</div>
             </div>
           </div>
 
@@ -3721,6 +3829,7 @@
       this.applyThemeColor(this.config.themeColor || '#2196F3');
       this.applyDarkMode(this.config.darkMode || 'auto');
       this.ensureQuickButtons();
+      this.renderDebugInfo();
     }
 
     // ── 主题色系统 ── 对齐 BE theme-color/index.ts ──
@@ -3849,6 +3958,17 @@
         this.exportConfig();
       } else if (action === 'import-config') {
         this.importConfig();
+      } else if (action === 'debug-refresh') {
+        this.renderDebugInfo();
+        this.toast.show('调试结果已刷新');
+      } else if (action === 'debug-log') {
+        const text = this.renderDebugInfo();
+        console.info(`[${APP_NAME}] 调试结果\n${text}`);
+        this.toast.show('已经输出到控制台');
+      } else if (action === 'debug-inspect-init') {
+        this.inspectInitTargets('debug-tab');
+        this.renderDebugInfo();
+        this.toast.show('初始化对象检查已输出');
       }
     }
 
@@ -5545,6 +5665,34 @@
       if (this.vueApp) { this.vueApp.widgetsInfoHtml = html; }
     }
 
+    renderDebugInfo() {
+      const player = this.getCurrentRuntimePlayer();
+      const video = getRuntimeVideo(player) || this.state.currentVideo;
+      const bridge = getMainWorldBridge();
+      const snapshot = this.getRuntimeSnapshot();
+      const meta = this.state.currentMeta || createEmptyMeta();
+      const lines = [
+        `页面: ${location.href}`,
+        `路由: ${this.state.routeKind || '未知'}`,
+        `主世界桥: ${bridge ? `已连接 (version=${bridge.version || 'unknown'})` : '未连接'}`,
+        `当前播放器: ${player ? '已找到' : '未找到'}`,
+        `当前视频元素: ${video ? '已找到' : '未找到'}`,
+        `实际倍速: ${video ? formatPlaybackRateLabel(video.playbackRate || 1) : '--'}`,
+        `默认倍速: ${formatPlaybackRateLabel(this.config.defaultPlaybackRate || 1)}`,
+        `视频源地址: ${snapshot?.currentSrc || video?.currentSrc || video?.src || '未拿到'}`,
+        `视频ID: ${meta.awemeId || '未识别'}`,
+        `作者: ${meta.author || '未识别'}`,
+        `标题: ${meta.title || '未识别'}`,
+        `分辨率: ${video ? `${video.videoWidth || 0}×${video.videoHeight || 0}` : '--'}`,
+        `倍速按钮: ${document.querySelector('.xgplayer-setting-playbackRatio, .xgplayer-playback-setting') ? '已找到' : '未找到'}`,
+        `视频信息容器: ${document.querySelector('#video-info-wrap') ? '已找到' : '未找到'}`,
+      ];
+      if (this.vueApp) {
+        this.vueApp.debugInfoHtml = lines.join('\n');
+      }
+      return lines.join('\n');
+    }
+
 
     ensureQuickButtons() {
       if (this.ui.quick) {
@@ -5695,7 +5843,7 @@
         let invoked = false;
         try {
           invoked = nativeNext() !== false;
-        } catch (e) {}
+        } catch (e) { }
         if (!invoked) {
           return this._goToNextVideoFallback(reason);
         }
@@ -5736,7 +5884,7 @@
       const bridge = getMainWorldBridge();
       if (bridge && typeof bridge.invokePrev === 'function') {
         let invoked = false;
-        try { invoked = bridge.invokePrev(); } catch (e) {}
+        try { invoked = bridge.invokePrev(); } catch (e) { }
         if (invoked) {
           window.setTimeout(() => {
             this.scheduleRefresh(`native-prev:${reason}`);
@@ -5757,7 +5905,7 @@
       const nativePrev = this.getNativePlaySwitchHandler('prev');
       if (typeof nativePrev === 'function') {
         let invoked = false;
-        try { invoked = nativePrev() !== false; } catch (e) {}
+        try { invoked = nativePrev() !== false; } catch (e) { }
         if (invoked) {
           window.setTimeout(() => {
             this.scheduleRefresh(`native-prev:${reason}`);
