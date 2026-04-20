@@ -1,0 +1,16 @@
+.*/
+!/.github/
+!/.github/workflows/
+!/.github/workflows/*.yml
+
+*.log
+.env
+.env.*
+*.local
+*.tmp
+*.temp
+*.bak
+
+/debug_*.png
+/left_tab*.png
+/speed_panel*.png
