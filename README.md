@@ -63,7 +63,7 @@
 
 点击下方链接，脚本管理器会自动弹出安装确认：
 
-👉 [安装 DouYinPlus](https://github.com/isxlan0/DouYinPlus/raw/main/DouYinPlus.user.js)
+👉 [安装 DouYinPlus](https://github.com/isxlan0/DouYinPlus/raw/refs/heads/main/DouYinPlus.user.js)
 
 **方式二：手动安装**
 

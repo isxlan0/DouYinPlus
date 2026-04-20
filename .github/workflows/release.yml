@@ -38,7 +38,28 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
 
+      - name: Compare with latest released version
+        id: version_check
+        shell: bash
+        run: |
+          LATEST_TAG="$(git tag --sort=-version:refname | head -n 1)"
+          LATEST_VERSION="${LATEST_TAG#v}"
+          echo "latest_tag=${LATEST_TAG}" >> "$GITHUB_OUTPUT"
+          echo "latest_version=${LATEST_VERSION}" >> "$GITHUB_OUTPUT"
+          if [ -n "$LATEST_TAG" ] && [ "$LATEST_VERSION" = "${{ steps.meta.outputs.version }}" ]; then
+            echo "same_version=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "same_version=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Stop when version is unchanged
+        if: steps.version_check.outputs.same_version == 'true'
+        shell: bash
+        run: |
+          echo "Version ${{ steps.meta.outputs.version }} is unchanged from latest tag ${{ steps.version_check.outputs.latest_tag }}, skip release."
+
       - name: Check whether tag already exists
+        if: steps.version_check.outputs.same_version != 'true'
         id: tag_check
         shell: bash
         run: |
@@ -48,14 +69,14 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Stop when release already exists
-        if: steps.tag_check.outputs.exists == 'true'
+      - name: Stop when tag already exists
+        if: steps.version_check.outputs.same_version != 'true' && steps.tag_check.outputs.exists == 'true'
         shell: bash
         run: |
           echo "Tag ${{ steps.meta.outputs.tag }} already exists, skip release."
 
       - name: Create tag
-        if: steps.tag_check.outputs.exists != 'true'
+        if: steps.version_check.outputs.same_version != 'true' && steps.tag_check.outputs.exists != 'true'
         shell: bash
         run: |
           git config user.name "github-actions[bot]"
@@ -64,7 +85,7 @@ jobs:
           git push origin "${{ steps.meta.outputs.tag }}"
 
       - name: Create GitHub Release
-        if: steps.tag_check.outputs.exists != 'true'
+        if: steps.version_check.outputs.same_version != 'true' && steps.tag_check.outputs.exists != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}

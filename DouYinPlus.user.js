@@ -3581,7 +3581,7 @@
               <div class="${APP_ID}-about-icon">${SVG_WIDGETS}</div>
               <div class="${APP_ID}-about-meta">
                 <div class="${APP_ID}-about-name">DouYinPlus</div>
-                <div class="${APP_ID}-about-version">v0.1.1</div>
+                <div class="${APP_ID}-about-version">v1.0.0</div>
               </div>
             </div>
             <div class="${APP_ID}-about-desc">抖音网页增强：视频过滤、倍速、解除未登录时前端某些限制</div>
@@ -5854,6 +5854,7 @@
   const app = new DouYinPlusApp();
   app.init();
 })();
+
 
 
 
